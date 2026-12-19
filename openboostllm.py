@@ -75,6 +75,8 @@ MANAGED_VARS = [
     "OLLAMA_MAX_LOADED_MODELS",
     "OLLAMA_KEEP_ALIVE",
     "OLLAMA_CONTEXT_LENGTH",
+    "OLLAMA_KV_CACHE_POLICY",
+    "OLLAMA_KV_CACHE_DISK_SIZE",
 ]
 NET_VARS = ["OLLAMA_HOST", "OLLAMA_ORIGINS"]
 ALL_VARS = MANAGED_VARS + NET_VARS
@@ -131,8 +133,20 @@ MSG = {
                                    "Leaner attention computation, required to compress the cache"),
     "why_OLLAMA_KV_CACHE_TYPE": ("Cache de contexte compressé : environ deux fois moins de mémoire",
                                  "Compressed context cache: roughly half the memory"),
-    "why_OLLAMA_NUM_PARALLEL": ("Requêtes traitées en même temps par un modèle",
-                                "Requests a model handles at the same time"),
+    "why_OLLAMA_NUM_PARALLEL": ("Requêtes traitées en même temps par un modèle (0 : le moteur MLX choisit "
+                                "selon la mémoire, les autres modèles en traitent une)",
+                                "Requests a model handles at the same time (0: the MLX engine picks from "
+                                "memory, other models handle one)"),
+    "why_OLLAMA_KV_CACHE_POLICY": ("Mac : conversations gardées en mémoire par le moteur MLX (lean libère plus "
+                                   "tôt, warm garde davantage pour reprendre plus vite)",
+                                   "Mac: conversations the MLX engine keeps in memory (lean frees sooner, "
+                                   "warm keeps more to resume faster)"),
+    "why_OLLAMA_KV_CACHE_DISK_SIZE": ("Mac : le moteur MLX enregistre vos conversations sur le disque et les "
+                                      "garde 24 h, jusqu'à 10 % du disque par défaut. Ce plafond évite qu'il "
+                                      "remplisse un petit SSD",
+                                      "Mac: the MLX engine saves your conversations to disk and keeps them "
+                                      "for 24 h, up to 10% of the disk by default. This cap stops it from "
+                                      "filling a small SSD"),
     "why_OLLAMA_MAX_LOADED_MODELS": ("Modèles gardés en mémoire en même temps",
                                      "Models kept in memory at the same time"),
     "why_OLLAMA_KEEP_ALIVE": ("Délai avant qu'un modèle inutilisé soit déchargé",
@@ -282,6 +296,10 @@ MSG = {
                      "L'application native est bien plus rapide.",
                      "In Docker on a Mac, Ollama cannot use the GPU and runs on the CPU only. "
                      "The native app is much faster."),
+    "w_http_proxy": ("HTTP_PROXY est défini pour Ollama : il peut couper la connexion entre vos applis et le "
+                     "serveur. Utilisez plutôt HTTPS_PROXY, qui suffit pour télécharger les modèles.",
+                     "HTTP_PROXY is set for Ollama: it can break the connection between your apps and the "
+                     "server. Use HTTPS_PROXY instead, which is enough to download models."),
     "w_app_ctx": ("Si vous avez réglé la longueur du contexte dans les réglages de l'app Ollama, elle peut primer "
                   "pour les modèles d'origine. Les variantes -opt gardent leur propre contexte.",
                   "If you set a context length in the Ollama app settings, it may take precedence for the original "
@@ -736,11 +754,11 @@ def detect_install():
     return Install("unknown", "inst_unknown")
 
 
-def read_current_env(inst):
+def read_current_env(inst, names=ALL_VARS):
     env = {}
     k = inst.kind
     if k in ("macos-app", "brew", "macos-manual"):
-        for v in ALL_VARS:
+        for v in names:
             rc, out, _ = sh(["launchctl", "getenv", v])
             env[v] = out if (rc == 0 and out) else None
             if k == "macos-manual" and env[v] is None:
@@ -756,7 +774,7 @@ def read_current_env(inst):
                         found[a] = b
             except ValueError:
                 pass
-        env = {v: found.get(v) for v in ALL_VARS}
+        env = {v: found.get(v) for v in names}
     elif k == "docker":
         rc, out, _ = sh(["docker", "inspect", "-f", "{{json .Config.Env}}", inst.container])
         found = {}
@@ -766,14 +784,14 @@ def read_current_env(inst):
                 found[a] = b
         except Exception:
             pass
-        env = {v: found.get(v) for v in ALL_VARS}
+        env = {v: found.get(v) for v in names}
     elif k == "windows":
-        for v in ALL_VARS:
+        for v in names:
             rc, out, _ = sh(["reg", "query", r"HKCU\Environment", "/v", v])
             m = re.search(rf"{v}\s+REG_\w+\s+(.*)", out) if rc == 0 else None
             env[v] = m.group(1).strip() if m else None
     else:
-        env = {v: os.environ.get(v) for v in ALL_VARS}
+        env = {v: os.environ.get(v) for v in names}
     return env
 
 
@@ -947,6 +965,17 @@ def server_plan(hw, prof):
         "OLLAMA_KEEP_ALIVE": prof["keep"],
         "OLLAMA_CONTEXT_LENGTH": str(default_ctx),
     }
+    if hw.apple:
+        if par == 1:
+            env["OLLAMA_NUM_PARALLEL"] = "0"  # 0 = MLX choisit lui-même ; les GGUF restent à 1
+        env["OLLAMA_KV_CACHE_POLICY"] = ("lean" if hw.ram <= 16 * GiB else
+                                         "warm" if hw.ram >= 48 * GiB else "balanced")
+        try:
+            total = shutil.disk_usage(Path.home()).total
+        except OSError:
+            total = 0
+        # Ollama garde sinon jusqu'à 10 % du disque ; plafond 20 Gio, 5 % du disque, au moins 2 Gio
+        env["OLLAMA_KV_CACHE_DISK_SIZE"] = f"{max(2, min(20, total * 5 // 100 // GiB))}GiB"
     return env, target
 
 
@@ -1176,7 +1205,7 @@ def compute_plan(ctx, usage_keys, sampling_on, only=None, offline=False):
     env, target = server_plan(hw, prof)
     prev_env = read_current_env(inst)
     budget = hw.gpu_budget()
-    parallel = int(env["OLLAMA_NUM_PARALLEL"])
+    parallel = int(env["OLLAMA_NUM_PARALLEL"]) or 1
     kv_type = env["OLLAMA_KV_CACHE_TYPE"]
     sprof = sampling_profile(usage_keys) if sampling_on else None
     version_mlx = parse_version(api.version()) >= (0, 19, 0)
@@ -1761,6 +1790,8 @@ def ollama_status(ctx):
         warnings.append(tr("w_docker_mac"))
     if ctx.inst.kind == "macos-app":
         warnings.append(tr("w_app_ctx"))
+    if any(read_current_env(ctx.inst, ["HTTP_PROXY", "http_proxy"]).values()):
+        warnings.append(tr("w_http_proxy"))
     return dict(installed=ctx.inst.kind != "none", running=bool(v), version=v, host=ctx.api.base,
                 install=ctx.inst.kind, install_label=ctx.inst.label, warnings=warnings)
 
@@ -1997,7 +2028,7 @@ def recommend(ctx, usages, online=True):
     budget = hw.gpu_budget()
     prof = merge_usages(usages)
     env, target = server_plan(hw, prof)
-    par = int(env["OLLAMA_NUM_PARALLEL"])
+    par = int(env["OLLAMA_NUM_PARALLEL"]) or 1
     elem = KV_BYTES.get(env["OLLAMA_KV_CACHE_TYPE"], 2.0)
     inst = installed_names(api)
     cands = []
@@ -2534,7 +2565,7 @@ def import_plan(ctx, raw, mode="adapt", offline=False):
     if mode == "exact":
         plan.env.update(prof["env"])
         budget = ctx.hw.gpu_budget()
-        par = int(plan.env.get("OLLAMA_NUM_PARALLEL", "1") or 1)
+        par = int(plan.env.get("OLLAMA_NUM_PARALLEL") or 0) or 1
         for p in plan.models:
             pm = prof["models"].get(p.name)
             if not pm or not p.params:

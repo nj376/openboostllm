@@ -34,6 +34,19 @@ class Calculs(unittest.TestCase):
         self.assertEqual(o.variant_name("hf.co/alice/Model-GGUF:Q4_K_M"), "alice/Model-GGUF:Q4_K_M-opt")
         self.assertNotEqual(o.variant_name("hf.co/alice/m:q4"), o.variant_name("hf.co/bob/m:q4"))
 
+    def test_plan_serveur_mac_et_pc(self):
+        prof = o.merge_usages(["chat"])
+        mac = lambda ram: o.Hardware("Darwin", "arm64", "", ram=ram * GiB, gpu_kind="apple")
+        env, _ = o.server_plan(mac(16), prof)
+        self.assertEqual(env["OLLAMA_NUM_PARALLEL"], "0")          # MLX choisit lui-même
+        self.assertEqual(env["OLLAMA_KV_CACHE_POLICY"], "lean")
+        self.assertRegex(env["OLLAMA_KV_CACHE_DISK_SIZE"], r"^([2-9]|1[0-9]|20)GiB$")
+        self.assertTrue(all(o._ENV_VALUE.match(v) for v in env.values()))
+        self.assertEqual(o.server_plan(mac(64), prof)[0]["OLLAMA_KV_CACHE_POLICY"], "warm")
+        pc, _ = o.server_plan(o.Hardware("Linux", "x86_64", "", ram=32 * GiB), prof)
+        self.assertNotEqual(pc["OLLAMA_NUM_PARALLEL"], "0")
+        self.assertNotIn("OLLAMA_KV_CACHE_POLICY", pc)
+
     def test_parse_modelfile_params(self):
         p = o.parse_modelfile_params('num_ctx 4096\ntemperature 0.7\nstop "<|end|>"\nstop "</s>"\n')
         self.assertEqual(p, {"num_ctx": 4096, "temperature": 0.7, "stop": ["<|end|>", "</s>"]})
