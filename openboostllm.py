@@ -1842,6 +1842,37 @@ def start_job(ctx, kind, fn):
     return job
 
 
+REPO_URL = "https://github.com/nj376/openboostllm"
+UPDATE_FILE = STATE_DIR / "update.json"
+
+
+def check_update(fetch=True):
+    """Dernière release GitHub si plus récente que VERSION, sinon None. Une requête par jour au plus."""
+    try:
+        d = json.loads(UPDATE_FILE.read_text())
+    except Exception:
+        d = {}
+    if fetch and not 0 <= time.time() - d.get("checked", 0) < 86400:
+        try:
+            req = urllib.request.Request("https://api.github.com/repos/nj376/openboostllm/releases/latest",
+                                         headers={"Accept": "application/vnd.github+json", "User-Agent": APP_NAME})
+            with urllib.request.urlopen(req, timeout=4) as resp:
+                j = json.loads(resp.read().decode())
+            d = dict(tag=str(j.get("tag_name") or ""), notes=str(j.get("body") or "")[:4000])
+        except Exception:
+            pass  # injoignable : on garde l'ancienne réponse et on réessaie demain
+        d["checked"] = time.time()
+        try:
+            STATE_DIR.mkdir(parents=True, exist_ok=True)
+            UPDATE_FILE.write_text(json.dumps(d))
+        except OSError:
+            pass
+    tag = d.get("tag") or ""
+    if not re.fullmatch(r"v?\d+(\.\d+){0,2}", tag) or parse_version(tag) <= parse_version(VERSION):
+        return None
+    return dict(version=tag.lstrip("v"), url=f"{REPO_URL}/releases/tag/{tag}", notes=d.get("notes", ""))
+
+
 def app_state(ctx):
     ctx.inst = detect_install()
     try:
@@ -1852,6 +1883,7 @@ def app_state(ctx):
                 hw=ctx.hw.to_dict(), ollama=ollama_status(ctx), deps=dependencies(ctx), window=ctx.window,
                 usages=[dict(id=k, label=tr("u_" + k), desc=tr("u_" + k + "_d")) for k in USAGES],
                 variants=variants, backups=len(all_backups()), shortcut=shortcut_status(),
+                update=check_update(fetch=False),
                 job=ctx.job.to_dict() if ctx.job else None)
 
 
@@ -1925,6 +1957,7 @@ MSG.update({
     "c_mon_mem": ("Mémoire", "Memory"), "c_mon_gpu": ("GPU", "GPU"), "c_mon_swap": ("Swap", "Swap"),
     "c_mon_cpu": ("CPU (charge)", "CPU (load)"), "c_mon_none": ("Aucun modèle chargé.", "No model loaded."),
     "c_reco_t": ("Modèles conseillés pour {u}", "Recommended models for {u}"),
+    "c_update": ("Nouvelle version {v} disponible : {url}", "New version {v} available: {url}"),
     "c_reco_offline": ("Registre injoignable : tailles estimées.", "Registry unreachable: sizes are estimates."),
     "c_q_pull": ("Numéro à télécharger (vide pour aucun) :", "Number to download (empty for none):"),
     "c_installed": ("installé", "installed"),
@@ -3397,6 +3430,10 @@ class Handler(BaseHTTPRequestHandler):
                 if a == "open_download":
                     webbrowser.open("https://ollama.com/download")
                     return self._send(200, {"ok": True})
+                if a == "open_update":
+                    u = check_update(fetch=False)
+                    webbrowser.open(u["url"] if u else REPO_URL + "/releases")
+                    return self._send(200, {"ok": True})
                 if a == "open_site":
                     webbrowser.open("https://www.buschini.com")
                     return self._send(200, {"ok": True})
@@ -3439,6 +3476,7 @@ def run_gui(ctx, args, webview_mod):
     Handler.port = srv.server_address[1]
     url = f"http://127.0.0.1:{Handler.port}/?t={Handler.token}"
     threading.Thread(target=srv.serve_forever, daemon=True).start()
+    threading.Thread(target=check_update, daemon=True).start()
     if webview_mod is not None:
         try:
             ctx.window = True
@@ -3659,6 +3697,9 @@ class CLI:
 
     def run(self):
         print(BOLD(f"\n{APP_NAME} {VERSION}") + BRAND(".") + DIM("  " + tr("c_mode", host=self.ctx.api.base)))
+        u = None if self.args.offline else check_update()
+        if u:
+            self.log.warn(tr("c_update", v=u["version"], url=u["url"]))
         if self.args.restore:
             return self.restore()
         a = self.args
@@ -3940,7 +3981,7 @@ def parse_args():
     g.add_argument("--dry-run", action="store_true", help="show the plan only / plan seulement")
     g.add_argument("--no-bench", action="store_true", help="no benchmark / sans mesure")
     g.add_argument("--models", help="only these models (name fragments, comma separated)")
-    g.add_argument("--offline", action="store_true", help="don't look up MLX versions online")
+    g.add_argument("--offline", action="store_true", help="don't look up MLX versions or updates online")
     g.add_argument("--restore", action="store_true", help="undo OpenBoostLLM changes / tout annuler")
     t = ap.add_argument_group("tools / outils")
     t.add_argument("--shortcut", action="store_true", help="create a desktop shortcut / créer un raccourci")
@@ -4225,7 +4266,7 @@ fr:{
  sec_gpu:"Mémoire du GPU",gpu_t:"Relever la mémoire utilisable par le GPU",gpu_d:"De {a} à {b} : des modèles plus gros ou un contexte plus long tiennent entièrement sur le GPU.",
  gpu_warn:"<strong>Réglage permanent.</strong> Il reste actif après chaque redémarrage du Mac, jusqu'à ce que vous l'annuliez. Il demande le mot de passe administrateur. Gardez au moins 8 Go pour macOS et vos autres applis.",
  gpu_ack:"J'ai compris que ce réglage est permanent",gpu_revert_l:"Pour revenir en arrière plus tard, cette commande (ou le bouton Restaurer d'OpenBoostLLM) :",gpu_done_already:"Déjà relevée de façon permanente par OpenBoostLLM.",gpu_revert_short:"Pour revenir en arrière :",
- sec_models:"Modèles",no_models:"Aucun modèle installé.",ctx_max:"contexte max {n}",ctx_chosen:"choisi {n}",gen_line:"Génération : <strong>{s}</strong>. {n}",gen_same:"inchangée",mlx:"Une version MLX existe, souvent bien plus rapide sur Mac.",create_x:"Créer {v}",
+ upd_avail:"Version {v} disponible",upd_open:"Télécharger",upd_notes:"Nouveautés", sec_models:"Modèles",no_models:"Aucun modèle installé.",ctx_max:"contexte max {n}",ctx_chosen:"choisi {n}",gen_line:"Génération : <strong>{s}</strong>. {n}",gen_same:"inchangée",mlx:"Une version MLX existe, souvent bien plus rapide sur Mac.",create_x:"Créer {v}",
  st_ok:"Prêt",st_limited:"Contexte limité",st_too_big:"Trop gros",st_skipped:"Ignoré",st_error:"Erreur",
  sec_options:"Options",bench_t:"Mesurer les performances avant et après",bench_d:"30 s à 2 min par modèle. Réduit aussi le contexte si un modèle déborde sur le CPU.",
  apply:"Appliquer",sum_server:"réglages du serveur",sum_gpu:"mémoire du GPU (permanent)",sum_variants:"{n} variante(s)",nothing_sel:"Rien de sélectionné.",
@@ -4293,7 +4334,7 @@ en:{
  sec_gpu:"GPU memory",gpu_t:"Raise the memory usable by the GPU",gpu_d:"From {a} to {b}: bigger models or a longer context fit entirely on the GPU.",
  gpu_warn:"<strong>Permanent setting.</strong> It stays active after every Mac restart, until you undo it. It asks for the administrator password. Keep at least 8 GB for macOS and your other apps.",
  gpu_ack:"I understand this setting is permanent",gpu_revert_l:"To undo it later, this command (or OpenBoostLLM's Restore button):",gpu_done_already:"Already raised permanently by OpenBoostLLM.",gpu_revert_short:"To undo it:",
- sec_models:"Models",no_models:"No model installed.",ctx_max:"max context {n}",ctx_chosen:"chosen {n}",gen_line:"Generation: <strong>{s}</strong>. {n}",gen_same:"unchanged",mlx:"An MLX version exists, often much faster on a Mac.",create_x:"Create {v}",
+ upd_avail:"Version {v} available",upd_open:"Download",upd_notes:"What's new", sec_models:"Models",no_models:"No model installed.",ctx_max:"max context {n}",ctx_chosen:"chosen {n}",gen_line:"Generation: <strong>{s}</strong>. {n}",gen_same:"unchanged",mlx:"An MLX version exists, often much faster on a Mac.",create_x:"Create {v}",
  st_ok:"Ready",st_limited:"Limited context",st_too_big:"Too big",st_skipped:"Skipped",st_error:"Error",
  sec_options:"Options",bench_t:"Measure performance before and after",bench_d:"30 s to 2 min per model. Also lowers the context if a model spills onto the CPU.",
  apply:"Apply",sum_server:"server settings",sum_gpu:"GPU memory (permanent)",sum_variants:"{n} variant(s)",nothing_sel:"Nothing selected.",
@@ -4456,7 +4497,9 @@ function render(){
   if(view==="monitor"&&!monT){monT=setInterval(pollMonitor,2000);pollMonitor()}
   if(view!=="monitor"&&monT){clearInterval(monT);monT=null}
   const errHtml=error?`<div class="callout err" role="alert" style="margin-bottom:16px">${ic("warn")}<span>${esc(error)}</span></div>`:"";
-  document.getElementById("view").innerHTML=errHtml+v.r();
+  const u=S&&S.update;
+  const updHtml=u&&view!=="about"?`<div class="callout neutral" style="margin-bottom:16px">${ic("info")}<div class="grow"><strong>${esc(t("upd_avail",{v:u.version}))}</strong> <a href="#" data-a="update">${esc(t("upd_open"))}</a>${u.notes?`<details style="margin-top:6px"><summary>${esc(t("upd_notes"))}</summary><pre style="white-space:pre-wrap;font:inherit;margin:6px 0 0">${esc(u.notes)}</pre></details>`:""}</div></div>`:"";
+  document.getElementById("view").innerHTML=errHtml+updHtml+v.r();
   renderModal();
 }
 function renderModal(){
@@ -4791,6 +4834,7 @@ const A={
   "pr-export":async()=>{busy="exp";render();try{EXP=await api("/api/profile/export",{})}catch(e){error=e.message}busy="";render()},
   "pr-reveal":async()=>{try{await api("/api/profile/reveal",{})}catch(e){}},
   "pr-import":async()=>{busy="imp";error="";render();try{P=await api("/api/profile/import",{profile:IMP,mode:IMPMODE});sel.models=new Set(P.models.filter(m=>m.selectable).map(m=>m.name));sel.server=P.env_changed;sel.wired=false;sel.ack=false;view="plan"}catch(e){error=e.message}busy="";render()},
+  update:async()=>{try{await api("/api/action",{id:"open_update"})}catch(e){window.open(S.update.url,"_blank","noopener")}},
   site:async()=>{try{await api("/api/action",{id:"open_site"})}catch(e){window.open("https://www.buschini.com","_blank","noopener")}},
   quit:async()=>{try{await api("/api/quit",{})}catch(e){}document.body.innerHTML=`<div class="empty" style="padding:80px">${esc(t("closed"))}</div>`}
 };

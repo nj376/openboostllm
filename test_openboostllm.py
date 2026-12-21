@@ -75,6 +75,24 @@ class Calculs(unittest.TestCase):
 
 
 class Application(unittest.TestCase):
+    def test_mise_a_jour(self):
+        import json
+        with tempfile.TemporaryDirectory() as d:
+            saved = o.STATE_DIR, o.UPDATE_FILE
+            o.STATE_DIR, o.UPDATE_FILE = Path(d), Path(d) / "update.json"
+            try:
+                def cache(tag):
+                    o.UPDATE_FILE.write_text(json.dumps({"checked": time.time(), "tag": tag, "notes": "n"}))
+                    return o.check_update()                      # vérifié aujourd'hui : pas de réseau
+                self.assertIsNone(cache("v" + o.VERSION))
+                self.assertIsNone(cache("v0.1"))
+                self.assertIsNone(cache("v99/../x"))             # étiquette invalide ignorée
+                u = cache("v99.0")
+                self.assertEqual(u["version"], "99.0")
+                self.assertEqual(u["url"], o.REPO_URL + "/releases/tag/v99.0")
+            finally:
+                o.STATE_DIR, o.UPDATE_FILE = saved
+
     def test_echec_du_reajustement_apres_mesure(self):
         """Si la recréation à contexte réduit échoue, le travail continue et le rapport reste juste."""
         class FakeApi:
