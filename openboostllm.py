@@ -4146,6 +4146,7 @@ code.k{padding:1px 6px;border-radius:6px;background:var(--surface2)}
 .callout.err{background:var(--errBg);color:var(--danger)}
 .callout.ok{background:var(--okBg);color:var(--ok)}
 .callout.neutral{background:var(--surface2);color:var(--muted)}
+.callout.upd{background:var(--brand);color:#fff}.callout.upd a,.callout.upd summary{color:inherit;font-weight:600}
 .code{display:flex;align-items:center;gap:10px;margin-top:8px;padding:8px 8px 8px 12px;border-radius:10px;background:var(--surface2);color:var(--text)}
 .code code{flex:1;min-width:0;overflow-x:auto;white-space:nowrap;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px}
 .code .btn{min-height:30px;padding:0 10px;font-size:12.5px}
@@ -4498,7 +4499,7 @@ function render(){
   if(view!=="monitor"&&monT){clearInterval(monT);monT=null}
   const errHtml=error?`<div class="callout err" role="alert" style="margin-bottom:16px">${ic("warn")}<span>${esc(error)}</span></div>`:"";
   const u=S&&S.update;
-  const updHtml=u&&view!=="about"?`<div class="callout neutral" style="margin-bottom:16px">${ic("info")}<div class="grow"><strong>${esc(t("upd_avail",{v:u.version}))}</strong> <a href="#" data-a="update">${esc(t("upd_open"))}</a>${u.notes?`<details style="margin-top:6px"><summary>${esc(t("upd_notes"))}</summary><pre style="white-space:pre-wrap;font:inherit;margin:6px 0 0">${esc(u.notes)}</pre></details>`:""}</div></div>`:"";
+  const updHtml=u&&view!=="about"?`<div class="callout upd" role="status" style="margin-bottom:16px">${ic("info")}<div class="grow"><strong>${esc(t("upd_avail",{v:u.version}))}</strong> <a href="#" data-a="update">${esc(t("upd_open"))}</a>${u.notes?`<details style="margin-top:6px"><summary>${esc(t("upd_notes"))}</summary><pre style="white-space:pre-wrap;font:inherit;margin:6px 0 0">${esc(u.notes)}</pre></details>`:""}</div></div>`:"";
   document.getElementById("view").innerHTML=errHtml+updHtml+v.r();
   renderModal();
 }
