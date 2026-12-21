@@ -47,7 +47,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 APP_NAME = "OpenBoostLLM"
-VERSION = "1.3.5"
+VERSION = "1.3.6"
 AUTHOR = "Philippe Buschini"
 GiB = 1024 ** 3
 MiB = 1024 ** 2
